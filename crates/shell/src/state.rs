@@ -43,6 +43,8 @@ pub enum What {
     Carried(isize),
     Menu(Menu),
     Tip(String),
+    Toast(u64),
+    ToastClear,
     Settings(Page),
     Welcome(u8),
 }
@@ -65,6 +67,7 @@ pub enum Menu {
     Uninstall(String),
     File(String),
     Bar,
+    Wallpaper,
     Power,
     /// The languages to choose from.
     Language,
@@ -155,6 +158,12 @@ pub enum Act {
     Open(What),
     Toggle(What),
     Close,
+    Minimize,
+    RefreshTray,
+    SelectIsland(Island),
+    DismissToast(u64),
+    ClearToasts,
+    OpenToast(u64),
     App(String),
     Windows(String),
     Launch(String),
@@ -269,6 +278,7 @@ impl Timer {
 /// Something the pill says for a few seconds.
 #[derive(Clone, Debug)]
 pub struct Toast {
+    pub uid: u64,
     pub note: os::notify::Note,
     pub until: Instant,
     /// Where a click leads.
@@ -391,6 +401,8 @@ pub struct State {
     pub notes: Vec<os::notify::Note>,
     pub notes_denied: bool,
     pub toast: Option<Toast>,
+    pub toasts: Vec<Toast>,
+    pub next_toast_uid: u64,
     /// The threads of T3 Code, once they are known.
     pub agents: Option<Vec<Agent>>,
     pub code: Option<Code>,
@@ -433,6 +445,10 @@ pub struct State {
     /// The main one of the screens with a bar.
     pub main: isize,
     pub claude_ready: bool,
+    pub minimized_settings: Option<Page>,
+    pub selected_island: Option<Island>,
+    pub order_x: [f32; 16],
+    pub order_drag: Option<(Island, f32)>,
     pub autostart: bool,
 }
 
@@ -479,6 +495,8 @@ impl State {
             notes: vec![],
             notes_denied: false,
             toast: None,
+            toasts: vec![],
+            next_toast_uid: 1,
             code: None,
             shot: None,
             volume_until: None,
@@ -513,6 +531,10 @@ impl State {
             monitor: 0,
             main: 0,
             claude_ready: false,
+            minimized_settings: None,
+            selected_island: None,
+            order_x: [-1.0; 16],
+            order_drag: None,
             autostart: false,
         }
     }

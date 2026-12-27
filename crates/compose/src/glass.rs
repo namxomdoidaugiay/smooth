@@ -45,7 +45,7 @@ pub struct GlassStyle {
 
 impl GlassStyle {
     pub fn new(gfx: &Rc<Gfx>, backdrop: Backdrop, scale: f32, strength: f32) -> Result<GlassStyle> {
-        let (reach, corner) = ((34.0 * scale).round(), (22.0 * scale).round());
+        let (reach, corner) = ((22.0 * scale).round(), (22.0 * scale).round());
         let inset = reach + corner;
         let n = (inset * 2.0) as u32 + 2;
         let px = shadow_pixels(n, reach, corner, strength);
@@ -68,9 +68,9 @@ fn shadow_pixels(n: u32, reach: f32, corner: f32, strength: f32) -> Vec<u8> {
             let (px, py) = ((x as f32 + 0.5 - half).abs(), (y as f32 + 0.5 - half).abs());
             let (qx, qy) = (px - edge + corner, py - edge + corner);
             let d = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - corner;
-            // A wide soft fall-off plus a tight contact shadow.
-            let soft = (1.0 - (d / reach + 0.12).clamp(0.0, 1.0)).powi(3) * 0.62;
-            let tight = (1.0 - (d / (reach * 0.22)).clamp(0.0, 1.0)).powi(2) * 0.30;
+            // A wide soft fall-off plus a subtle contact shadow (macOS-like).
+            let soft = (1.0 - (d / reach + 0.10).clamp(0.0, 1.0)).powi(3) * 0.38;
+            let tight = (1.0 - (d / (reach * 0.24)).clamp(0.0, 1.0)).powi(2) * 0.18;
             let a = ((soft + tight) * strength).clamp(0.0, 1.0);
             out.extend_from_slice(&[0, 0, 0, (a * 255.0).round() as u8]);
         }
@@ -256,7 +256,7 @@ impl Glass {
 
         self.shadow.SetBrush(&s.shadow)?;
         let r = s.shadow_reach;
-        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.18).round())))?)?;
+        self.shadow.StartAnimation(h!("Offset"), &expr(&HSTRING::from(format!("Vector3(g.px - g.w * g.ax - {r}, g.py - g.h * g.ay - {r} + {}, 0)", (r * 0.12).round())))?)?;
         self.shadow.StartAnimation(h!("Size"), &expr(&HSTRING::from(format!("Vector2(g.w + {}, g.h + {})", r * 2.0, r * 2.0)))?)
     }
 

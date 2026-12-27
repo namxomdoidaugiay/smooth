@@ -15,6 +15,7 @@ const TOP: usize = 6;
 const TRANSPORT: f32 = 44.0;
 /// One window among those of an app.
 pub const PREVIEW: (f32, f32) = (230.0, 170.0);
+pub const TOAST_SIZE: (f32, f32) = (340.0, 74.0);
 
 pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
     let max = ctx.h - 90.0;
@@ -24,7 +25,7 @@ pub fn size(st: &State, ctx: Ctx, w: &What) -> (f32, f32) {
             let n = st.windows_on(id, ctx.monitor).len().max(1);
             let cols = n.min(4) as f32;
             let keys = if preview_player(st, id).is_some() { TRANSPORT } else { 0.0 };
-            (cols * 236.0 + 20.0, (n.div_ceil(4) as f32 * 176.0 + 20.0 + keys).min(max))
+            (cols * 236.0 + 8.0, (n.div_ceil(4) as f32 * 176.0 + 8.0 + keys).min(max))
         }
         What::Widget(i) => match i {
             Island::Memory | Island::Cpu => (340.0, PAD * 2.0 + 30.0 + 92.0 + 34.0 + TOP as f32 * 38.0),
@@ -62,6 +63,13 @@ pub fn draw(ui: &mut Ui, w: &What) {
             if let Some(w) = st.wins.iter().find(|w| w.hwnd == *h) {
                 preview(ui, w, ui.p.area(), false, None);
             }
+            return;
+        }
+        What::Toast(uid) => return toast_card(ui, *uid),
+        What::ToastClear => {
+            let a = ui.p.area();
+            ui.center(tr("Clear all"), a, 12.0, 600, ui.c.text);
+            ui.spot(a, tr("Clear all"), a.h / 2.0, Act::ClearToasts);
             return;
         }
         What::Widget(i) => *i,
@@ -475,12 +483,12 @@ fn app_windows(ui: &mut Ui, id: &str) {
         super::home::transport_keys(ui, keys, p.playing, p.can_prev.then(|| cmd(Button::Previous)), p.can_play_pause.then(|| cmd(toggle)), p.can_next.then(|| cmd(Button::Next)));
     }
     let rows = list.len().div_ceil(4).max(1);
-    let step = ((area.h - 20.0) / rows as f32).min(176.0);
+    let step = ((area.h - 8.0) / rows as f32).min(176.0);
     for (n, w) in list.iter().enumerate() {
-        let r = rect(13.0 + (n % 4) as f32 * 236.0, 13.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
+        let r = rect(7.0 + (n % 4) as f32 * 236.0, 7.0 + (n / 4) as f32 * step, PREVIEW.0, step - 6.0);
         let on = w.hwnd == st.active;
         if on {
-            ui.p.fill(r, 15.0, c.accent.alpha(0.18));
+            ui.p.fill(r, 15.0, c.accent.alpha(0.10));
         }
         ui.spot(r, &w.title, 15.0, Act::Window(w.hwnd)).role = Role::Radio(on);
         preview(ui, w, r, true, player);
@@ -512,6 +520,30 @@ fn preview(ui: &mut Ui, w: &Win, r: Rect, closes: bool, player: Option<&Player>)
             }
         }
         ui.picture(&IconRef::App(id.clone()), shot.center(40.0, 40.0));
+    }
+}
+
+fn toast_card(ui: &mut Ui, uid: u64) {
+    let Some(t) = ui.st.toasts.iter().find(|t| t.uid == uid) else { return };
+    let (a, c) = (ui.p.area(), ui.c);
+    let label = if t.note.title.is_empty() { t.note.app.as_str() } else { t.note.title.as_str() };
+    ui.spot(a, label, 18.0, Act::OpenToast(uid));
+    let mut row = a.inset(12.0, 10.0);
+    let pic = row.cut_left(36.0).center(34.0, 34.0);
+    if let Some(face) = &t.note.face {
+        ui.picture(&IconRef::File(face.path.clone()), pic);
+    } else {
+        ui.picture(&IconRef::App(t.note.aumid.clone()), pic);
+    }
+    row.cut_left(10.0);
+    let close_r = rect(a.right() - 32.0, a.y + 8.0, 24.0, 24.0);
+    ui.icon_button(close_r, g::CLOSE, tr("Close"), Act::DismissToast(uid));
+    row.cut_right(26.0);
+    let head = row.cut_top(18.0);
+    ui.text(label, head, 13.0, 600, c.text);
+    if !t.note.body.is_empty() {
+        row.cut_top(2.0);
+        ui.para(&t.note.body, row, 12.0, c.dim);
     }
 }
 

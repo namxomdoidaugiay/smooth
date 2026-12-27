@@ -61,6 +61,34 @@ impl App {
                 }
             }
             Act::Close => self.close(true),
+            Act::Minimize => self.minimize_settings(),
+            Act::RefreshTray => smooth_platform::tray::refresh(),
+            Act::DismissToast(uid) => {
+                self.st.toasts.retain(|t| t.uid != uid);
+                self.dirty |= topic::VIEW;
+            }
+            Act::ClearToasts => {
+                self.st.toasts.clear();
+                self.dirty |= topic::VIEW;
+            }
+            Act::OpenToast(uid) => {
+                if let Some(pos) = self.st.toasts.iter().position(|t| t.uid == uid) {
+                    let t = self.st.toasts.remove(pos);
+                    self.dirty |= topic::VIEW;
+                    if t.note.id != 0 {
+                        self.dismiss(t.note.id);
+                    }
+                    match t.note {
+                        notify::Note { link: Some(l), .. } => self.act(Act::Url(l), at),
+                        n if !n.aumid.is_empty() => self.show(&self.st.sender(&n)),
+                        _ => {}
+                    }
+                }
+            }
+            Act::SelectIsland(i) => {
+                self.st.selected_island = Some(i);
+                self.dirty |= topic::VIEW;
+            }
 
             Act::App(id) => self.app(&id, at.monitor),
             Act::Windows(id) => self.open(What::Windows(id), Some(at.monitor), Some(at.from)),

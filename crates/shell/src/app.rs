@@ -44,6 +44,7 @@ pub enum Tick {
     Windows,
     /// Is anything covering a screen?
     Look,
+    BarAnim,
     Cover,
     Tip,
     /// The pointer left a preview.
@@ -521,7 +522,7 @@ impl App {
         }
         // When does what the pill shows run out?
         let now = Instant::now();
-        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
+        let ends = [self.st.volume_until, self.st.toast.as_ref().map(|t| t.until), self.st.toasts.iter().map(|t| t.until).min(), self.st.code.as_ref().map(|c| c.until), self.st.shot.map(|s| s.until)];
         if let Some(t) = ends.into_iter().flatten().filter(|t| *t > now).min() {
             self.cancel(Tick::Pill);
             self.at(Tick::Pill, t);
@@ -581,6 +582,11 @@ impl App {
                 if self.st.toast.as_ref().is_some_and(|t| t.until <= now) {
                     self.st.toast = None;
                 }
+                let before_toasts = self.st.toasts.len();
+                self.st.toasts.retain(|t| t.until > now);
+                if self.st.toasts.len() != before_toasts {
+                    self.dirty |= topic::VIEW;
+                }
                 if self.st.code.as_ref().is_some_and(|c| c.until <= now) {
                     self.st.code = None;
                     if self.soft && self.panel() == Some(&What::Code) {
@@ -610,6 +616,7 @@ impl App {
                 self.look_around();
                 self.after(Tick::Look, 2000);
             }
+            Tick::BarAnim => self.step_order_anim(),
             Tick::Cover => taskbar::cover_again(),
             Tick::Tip => self.show_tip(),
             Tick::Unhover => {
@@ -811,7 +818,7 @@ impl App {
                 self.save();
             }
             Ev::Call(Call::Quit) => self.quit(),
-            Ev::Call(Call::Show) => self.open(What::Settings(Page::General), None, None),
+            Ev::Call(Call::Show) => self.open(What::Settings(self.st.minimized_settings.unwrap_or(Page::General)), None, None),
             Ev::Drop(h, files, text) => self.dropped(h, files, text),
             Ev::Drag(h, at) => self.dragged(h, at),
             Ev::Ask(h, n, a) => self.asked(h, n, a),
@@ -1636,11 +1643,11 @@ impl App {
         let from = from.or_else(|| {
             let s = self.screen(monitor)?;
             if !self.st.cfg.bar.floating_panels || crate::overlay::panel_owner(&what).is_none() {
-                return s.island(island).or_else(|| s.island(Island::Pill));
+                return s.island(island).or_else(|| s.island(Island::Pill)).or_else(|| s.island(Island::Apps));
             }
             // Keyboard shortcuts and deeper Quick settings pages use the same button as a click.
             let target = if matches!(what, What::Quick(_)) { &What::Quick(Quick::Main) } else { &what };
-            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill)))?;
+            let bar = s.surface(Slot::Bar(island)).or_else(|| s.surface(Slot::Bar(Island::Pill))).or_else(|| s.surface(Slot::Bar(Island::Apps)))?;
             let button = bar.page.out.spots.iter().find(|b| matches!(&b.act, Act::Toggle(w) if w == target));
             Some(button.map_or(bar.rect, |b| b.r.offset(bar.rect.x, bar.rect.y)))
         });
@@ -1684,7 +1691,12 @@ impl App {
     }
     /// Open by pointing: no keyboard, and it leaves with the pointer.
     pub fn open_soft(&mut self, what: What, monitor: isize, from: Rect) {
-        self.shown.panel = Some(Panel { what, monitor, from });
+        if matches!(self.panel(), Some(What::Settings(_))) && matches!(what, What::Windows(_)) {
+            self.shown.preview = Some(Panel { what, monitor, from });
+        } else {
+            self.shown.preview = None;
+            self.shown.panel = Some(Panel { what, monitor, from });
+        }
         self.shown.tip = None;
         self.soft = true;
         self.dirty |= topic::VIEW;
@@ -1735,6 +1747,7 @@ impl App {
                 self.later(Tick::Stats, 0);
             }
             What::Settings(_) => {
+                self.st.minimized_settings = None;
                 let c = &self.st.cfg;
                 for (f, t) in [(Field::Name, &c.general.name), (Field::Font, &c.look.font), (Field::Github, &c.feeds.github)] {
                     self.st.drafts.insert(f, TextBox::new(t));
@@ -1747,10 +1760,22 @@ impl App {
     }
     /// Close what is open. `back`: return the keyboard to whoever had it.
     pub fn close(&mut self, back: bool) {
+        if !back && matches!(self.panel(), Some(What::Settings(_))) {
+            if self.shown.preview.take().is_some() {
+                self.soft = false;
+                self.dirty |= topic::VIEW;
+            }
+            return;
+        }
+        self.shown.preview = None;
         self.clear_tray_menu();
         self.close_menu();
         self.shown.tip = None;
         let Some(p) = self.shown.panel.take() else { return };
+        if matches!(p.what, What::Settings(_)) {
+            self.shown.sheet_offset = (0.0, 0.0);
+            self.st.minimized_settings = None;
+        }
         if p.what == What::Switcher {
             self.clear_switch();
         }
@@ -1862,15 +1887,36 @@ impl App {
                 return;
             }
         }
-        if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { note: n, until: Instant::now() + secs, to: To::Sender });
+        if self.st.cfg.alerts.corner_toasts && !self.quiet() {
+            let uid = self.st.next_toast_uid;
+            self.st.next_toast_uid += 1;
+            self.st.toasts.push(Toast { uid, note: n, until: Instant::now() + secs, to: To::Sender });
+            let cap = self.st.cfg.alerts.max_toasts.max(1) as usize;
+            while self.st.toasts.len() > cap {
+                self.st.toasts.remove(0);
+            }
+            self.dirty |= topic::VIEW | topic::NOTES;
+        } else if self.st.cfg.alerts.in_pill && !self.quiet() {
+            self.st.toast = Some(Toast { uid: 0, note: n, until: Instant::now() + secs, to: To::Sender });
             self.dirty |= topic::NOTES;
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
-        self.st.toast = Some(Toast { note: n, until: Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64), to: To::Sender });
+        let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
+        if self.st.cfg.alerts.corner_toasts {
+            let uid = self.st.next_toast_uid;
+            self.st.next_toast_uid += 1;
+            self.st.toasts.push(Toast { uid, note: n, until, to: To::Sender });
+            let cap = self.st.cfg.alerts.max_toasts.max(1) as usize;
+            while self.st.toasts.len() > cap {
+                self.st.toasts.remove(0);
+            }
+            self.dirty |= topic::VIEW;
+        } else {
+            self.st.toast = Some(Toast { uid: 0, note: n, until, to: To::Sender });
+        }
         crate::uia::announce(self, &format!("{title} {body}"));
         self.dirty |= topic::NOTES;
     }
@@ -2227,6 +2273,47 @@ impl App {
     }
 
     // For the parts of the program that live in other files.
+
+    pub fn minimize_settings(&mut self) {
+        let Some(Panel { what: What::Settings(page), .. }) = self.shown.panel.take() else { return };
+        self.shown.preview = None;
+        self.st.minimized_settings = Some(page);
+        self.commit_field();
+        self.set_field(None);
+        self.focus = None;
+        self.dirty |= topic::VIEW;
+    }
+
+    pub fn step_order_anim(&mut self) {
+        if !matches!(self.panel(), Some(What::Settings(Page::Bar))) {
+            return;
+        }
+        let (min_x, max_x, items) =
+            crate::views::settings::preview_layout(&crate::views::settings::visible_order(&self.st.cfg), |s| self.gfx.shared.measure(s, 12.0, 600, None).0, 0.0, crate::views::settings::BODY_W);
+        let mut moving = false;
+        for (i, target_x, w) in items {
+            let idx = Island::ALL.iter().position(|x| *x == i).unwrap_or(0);
+            if let Some((drag_i, drag_lx)) = self.st.order_drag {
+                if drag_i == i {
+                    self.st.order_x[idx] = (drag_lx - w * 0.5).clamp(min_x, (max_x - w).max(min_x));
+                    continue;
+                }
+            }
+            let cur = self.st.order_x[idx];
+            if cur < 0.0 {
+                self.st.order_x[idx] = target_x;
+            } else if (target_x - cur).abs() > 0.5 {
+                self.st.order_x[idx] = cur + (target_x - cur) * 0.30;
+                moving = true;
+            } else {
+                self.st.order_x[idx] = target_x;
+            }
+        }
+        if moving {
+            self.dirty |= topic::VIEW;
+            self.after(Tick::BarAnim, 16);
+        }
+    }
 
     pub fn link_host(&self) -> isize {
         self.host

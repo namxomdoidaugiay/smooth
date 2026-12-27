@@ -40,8 +40,8 @@ fn strip(i: i32, total: f32, k: f32) -> (f32, f32) {
 fn tile(k: f32) -> f32 {
     (TILE * k).round() / k
 }
-/// How much an icon grows right under the pointer.
-const GROWTH: f32 = 1.4;
+/// How much an icon grows right under the pointer (macOS Dock feel).
+const GROWTH: f32 = 1.52;
 
 pub fn px(r: Rect, k: f32) -> Rect {
     let (x, y) = ((r.x * k).round(), (r.y * k).round());
@@ -495,9 +495,10 @@ impl Page {
                         l.visual.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: ground, Z: 0.0 })?;
                     }
                     if fresh && s.magnify {
-                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: self.ground(cx, r.h), Z: 0.0 })?;
+                        let dock_y = if cx.st.cfg.bar.edge == Edge::Bottom { r.h * 1.06 } else { -r.h * 0.06 };
+                        holder.SetCenterPoint(Vector3 { X: r.w / 2.0, Y: dock_y, Z: 0.0 })?;
                         if cx.st.cfg.bar.magnify && !cx.motion.reduced {
-                            cx.lens.attach(&holder.cast()?, 92.0 * k, GROWTH)?;
+                            cx.lens.attach(&holder.cast()?, 115.0 * k, GROWTH)?;
                         }
                     }
                     if self.held.as_deref() != Some(&s.key) {

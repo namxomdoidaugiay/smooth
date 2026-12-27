@@ -11,6 +11,13 @@ written in Rust, drawn by the compositor that Windows itself uses. No browser en
 > **State: 0.6, early.** It runs, and it is careful with your taskbar, but it is young, so expect
 > rough edges. `smooth --try` starts it next to the normal taskbar and changes nothing.
 
+> **Custom Fork (`namxomdoidaugiay/smooth`):** Forked from [`fursonek/smooth`](https://github.com/fursonek/smooth) under GPL-3.0-only. Includes custom enhancements:
+> - Interactive horizontal bar preview in **Settings → Bar → Islands** with 60fps drag-and-drop island reordering and active selection highlight, plus easier direct bar dragging (empty padding, `Pill`, and `Alt`+drag).
+> - Toggleable center `Pill` (`show_pill`), toggleable `Settings` island (`can_corner()` with `ShowDesktop` and `Wallpaper`), and `Large`/`Small` right-click sizing for `Wallpaper`.
+> - Movable, minimizable **Settings** window (stays open while interacting with the taskbar and allows live window previews).
+> - Bottom-right stacked notification toasts (up to 5, configurable) with slide-out dismiss animation and *Clear all*.
+> - Tray icon `.exe` fallback + `Refresh` button, macOS-style softer shadow & Dock magnification (`1.52x`), and compact window preview padding (`7px`).
+
 <p align="center"><a href="https://discord.gg/ypYdthMUR6"><img src="docs/images/discord.webp" width="100%" alt="Join us on Discord: get help, show your desktop, talk to the people who build it"></a></p>
 
 ## What it does

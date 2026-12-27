@@ -110,12 +110,14 @@ impl Side {
 #[derive(Default, Clone)]
 pub struct Shown {
     pub panel: Option<Panel>,
+    pub preview: Option<Panel>,
     pub menu: Option<Panel>,
     pub tip: Option<Panel>,
     /// The colour preview outlives hover and the bar itself.
     pub picker: Option<Panel>,
     /// An island under the pointer while it is being dragged, and the pointer's place.
     pub held: Option<(Island, f32)>,
+    pub sheet_offset: (f32, f32),
     pub cargo: Option<Cargo>,
 }
 
@@ -125,6 +127,8 @@ pub enum Slot {
     Menu,
     Sheet,
     Pop,
+    Toast(u64),
+    ToastClear,
     Bar(Island),
 }
 
@@ -156,6 +160,8 @@ pub struct Overlay {
     sheet: Option<Surface>,
     menu: Option<Surface>,
     tip: Option<Surface>,
+    toast_surfaces: Vec<(u64, Surface, Carrier)>,
+    toast_clear: Option<Surface>,
     /// The picture under the pointer, and the outline and the shade of the place the window goes to.
     cargo: Option<Surface>,
     target: Option<[Frame; 2]>,
@@ -224,6 +230,8 @@ impl Overlay {
             sheet: None,
             menu: None,
             tip: None,
+            toast_surfaces: vec![],
+            toast_clear: None,
             cargo: None,
             target: None,
             leaving: vec![],
@@ -243,9 +251,9 @@ impl Overlay {
     }
     fn shadow(st: &State) -> f32 {
         if st.pal.dark {
-            1.0
+            0.65
         } else {
-            0.55
+            0.38
         }
     }
     /// Pixels of the window as units of the interface.
@@ -273,7 +281,13 @@ impl Overlay {
         };
         self.style = GlassStyle::new(&self.gfx, backdrop, self.scale, Self::shadow(st))?;
         let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo, &mut self.toast_clear].into_iter().flatten())
+            .chain(self.toast_surfaces.iter_mut().map(|t| &mut t.1))
+        {
             s.redo(&cx, &self.style)?;
         }
         self.target = None;
@@ -410,7 +424,14 @@ impl Overlay {
         let rect_of = |p: &Panel| {
             let s = views::size(st, &sh, cx.ctx, &p.what);
             match &p.what {
-                w if in_the_middle(w) => layout::middle(cx.ctx, s),
+                w if in_the_middle(w) => {
+                    let mut r = layout::middle(cx.ctx, s);
+                    if matches!(w, What::Settings(_)) {
+                        r.x = (r.x + shown.sheet_offset.0).clamp(layout::MARGIN, (cx.ctx.w - s.0 - layout::MARGIN).max(layout::MARGIN));
+                        r.y = (r.y + shown.sheet_offset.1).clamp(layout::MARGIN, (cx.ctx.h - s.1 - layout::MARGIN).max(layout::MARGIN));
+                    }
+                    r
+                }
                 What::Menu(_) => layout::at(st, cx.ctx, p.from.x, p.from.y, s),
                 // Magnified apps reach above the bar.
                 What::Tip(_) => layout::above(st, cx.ctx, p.from, s, if apps.is_some_and(|a| a.contains(p.from.cx(), p.from.cy())) { 19.0 } else { 9.0 }),
@@ -418,7 +439,12 @@ impl Overlay {
                 _ => layout::above(st, cx.ctx, p.from, s, 10.0),
             }
         };
-        let slots = [(&mut self.pop, floating(&panel, false), edge), (&mut self.sheet, floating(&panel, true), (0.5, 0.5)), (&mut self.menu, menu, (0.0, 0.0)), (&mut self.tip, tip, edge)];
+        let slots = [
+            (&mut self.pop, floating(&panel, false).or_else(|| shown.preview.clone()), edge),
+            (&mut self.sheet, floating(&panel, true), (0.5, 0.5)),
+            (&mut self.menu, menu, (0.0, 0.0)),
+            (&mut self.tip, tip, edge),
+        ];
         for (slot, want, anchor) in slots {
             match (slot.as_mut(), want) {
                 (Some(s), Some(p)) => {
@@ -449,11 +475,60 @@ impl Overlay {
                 (None, None) => {}
             }
         }
+        self.sync_toasts(st, motion, dirty)?;
         self.haul(st, motion, shown.cargo.as_ref(), dirty)?;
         if self.cargo.is_none() {
             self.pictures(motion);
         }
         self.mask(st);
+        Ok(())
+    }
+
+    fn sync_toasts(&mut self, st: &State, motion: Motion, dirty: u32) -> Result<()> {
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let want = if self.m.id == st.main && st.cfg.alerts.corner_toasts { st.toasts.as_slice() } else { &[] };
+        let bottom = st.cfg.bar.edge == Edge::Bottom;
+        let gap = 8.0;
+        let (tw, th) = views::widgets::TOAST_SIZE;
+        let x = cx.ctx.w - tw - layout::MARGIN;
+        let base_y = if bottom { cx.ctx.h - layout::MARGIN - views::bar::PILL_H - 12.0 } else { layout::MARGIN + views::bar::PILL_H + 12.0 };
+        let mut old = std::mem::take(&mut self.toast_surfaces);
+        for (idx, t) in want.iter().enumerate() {
+            let y = if bottom { base_y - th - idx as f32 * (th + gap) } else { base_y + idx as f32 * (th + gap) };
+            let r = rect(x, y, tw, th);
+            if let Some(pos) = old.iter().position(|o| o.0 == t.uid) {
+                let (uid, mut s, c) = old.remove(pos);
+                s.update(&cx, &What::Toast(uid), r, dirty, motion.follow())?;
+                self.toast_surfaces.push((uid, s, c));
+            } else {
+                let s = Surface::new(&cx, &self.style, (tw, th), &What::Toast(t.uid), r, (1.0, 0.5))?;
+                let c = Carrier::new(&self.gfx, &s.glass)?;
+                self.panels.Children()?.InsertAtTop(&c.visual)?;
+                let _ = c.enter(Away { x: 48.0 * self.scale, y: 0.0, scale: 0.96 }, motion.emerge(1.0), Duration::ZERO, motion.popover());
+                self.toast_surfaces.push((t.uid, s, c));
+            }
+        }
+        for (_, s, c) in old {
+            let _ = c.leave(Away { x: 380.0 * self.scale, y: 0.0, scale: 0.96 }, motion.retreat(), Duration::ZERO, motion.popover());
+            self.leaving.push((s, Some(c)));
+        }
+        if want.len() >= 2 {
+            let (cw, ch) = views::size(st, &self.gfx.shared, cx.ctx, &What::ToastClear);
+            let top_y = if bottom { base_y - want.len() as f32 * (th + gap) + gap - ch - 6.0 } else { base_y + want.len() as f32 * (th + gap) };
+            let cr = rect(cx.ctx.w - cw - layout::MARGIN, top_y.clamp(layout::MARGIN, (cx.ctx.h - ch - layout::MARGIN).max(layout::MARGIN)), cw, ch);
+            match &mut self.toast_clear {
+                Some(s) => s.update(&cx, &What::ToastClear, cr, dirty, motion.follow())?,
+                None => {
+                    let s = Surface::new(&cx, &self.style, (cw, ch), &What::ToastClear, cr, (1.0, 0.5))?;
+                    self.panels.Children()?.InsertAtTop(&s.glass.root)?;
+                    s.glass.pop_in((cr.cx() * self.scale, cr.cy() * self.scale), motion.popover())?;
+                    self.toast_clear = Some(s);
+                }
+            }
+        } else if let Some(s) = self.toast_clear.take() {
+            s.glass.pop_out(motion.popover().mul_f32(0.8))?;
+            self.leaving.push((s, None));
+        }
         Ok(())
     }
 
@@ -602,7 +677,14 @@ impl Overlay {
             let r = px(r, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, 0));
         }
-        for s in self.bar.iter().filter(|b| self.side.shows(b.0)).map(|b| &b.1).chain([&self.pop, &self.sheet, &self.menu].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter()
+            .filter(|b| self.side.shows(b.0))
+            .map(|b| &b.1)
+            .chain([&self.pop, &self.sheet, &self.menu, &self.toast_clear].into_iter().flatten())
+            .chain(self.toast_surfaces.iter().map(|t| &t.1))
+        {
             let r = px(s.rect, k);
             v.push((r.x as i32, r.y as i32, r.right() as i32, r.bottom() as i32, (views::radius(&s.what, s.rect.h) * k) as i32));
         }
@@ -644,16 +726,33 @@ impl Overlay {
                 }
             }
         }
-        for s in [&mut self.tip, &mut self.cargo].into_iter().flatten() {
+        for s in [&mut self.tip, &mut self.cargo, &mut self.toast_clear].into_iter().flatten() {
+            s.swapped = false;
+        }
+        for (_, s, _) in &mut self.toast_surfaces {
             s.swapped = false;
         }
         out
     }
+    pub fn move_sheet(&mut self, st: &State, motion: Motion, offset: (f32, f32)) {
+        let Some(s) = &mut self.sheet else { return };
+        let cx = Cx { gfx: &self.gfx, st, motion, ctx: self.ctx, scale: self.scale, lens: &self.lens };
+        let what = s.what.clone();
+        let size = views::size(st, &self.gfx.shared, cx.ctx, &what);
+        let mut r = layout::middle(cx.ctx, size);
+        r.x = (r.x + offset.0).clamp(layout::MARGIN, (cx.ctx.w - size.0 - layout::MARGIN).max(layout::MARGIN));
+        r.y = (r.y + offset.1).clamp(layout::MARGIN, (cx.ctx.h - size.1 - layout::MARGIN).max(layout::MARGIN));
+        let _ = s.update(&cx, &what, r, 0, None);
+        self.mask(st);
+    }
+
     pub fn surface(&self, s: Slot) -> Option<&Surface> {
         match s {
             Slot::Menu => self.menu.as_ref(),
             Slot::Sheet => self.sheet.as_ref(),
             Slot::Pop => self.pop.as_ref(),
+            Slot::Toast(uid) => self.toast_surfaces.iter().find(|t| t.0 == uid).map(|t| &t.1),
+            Slot::ToastClear => self.toast_clear.as_ref(),
             Slot::Bar(i) => self.bar.iter().find(|b| b.0 == i).map(|b| &b.1),
         }
     }
@@ -664,6 +763,8 @@ impl Overlay {
             Slot::Menu => self.menu.as_mut(),
             Slot::Sheet => self.sheet.as_mut(),
             Slot::Pop => self.pop.as_mut(),
+            Slot::Toast(uid) => self.toast_surfaces.iter_mut().find(|t| t.0 == uid).map(|t| &mut t.1),
+            Slot::ToastClear => self.toast_clear.as_mut(),
             Slot::Bar(i) => self.bar.iter_mut().find(|b| b.0 == i).map(|b| &mut b.1),
         }?;
         Some(f(&cx, surface))
@@ -671,6 +772,12 @@ impl Overlay {
     /// What is at a point, from the top layer down.
     pub fn hit(&self, st: &State, x: f32, y: f32) -> Option<(Slot, Option<Place>)> {
         let mut slots = vec![Slot::Menu, Slot::Sheet, Slot::Pop];
+        if self.toast_clear.is_some() {
+            slots.push(Slot::ToastClear);
+        }
+        for (uid, _, _) in self.toast_surfaces.iter().rev() {
+            slots.push(Slot::Toast(*uid));
+        }
         // An open panel covers its neighbours.
         let (open, rest): (Vec<_>, Vec<_>) = self.bar.iter().filter(|b| self.side.shows(b.0)).partition(|b| !matches!(b.1.what, What::Island(_)));
         slots.extend(open.into_iter().chain(rest).map(|b| Slot::Bar(b.0)));
@@ -882,7 +989,13 @@ impl Overlay {
                 next = Some(next.map_or(t, |n| n.min(t)));
             }
         };
-        for s in self.bar.iter_mut().map(|b| &mut b.1).chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo].into_iter().flatten()) {
+        for s in self
+            .bar
+            .iter_mut()
+            .map(|b| &mut b.1)
+            .chain([&mut self.pop, &mut self.sheet, &mut self.menu, &mut self.tip, &mut self.cargo, &mut self.toast_clear].into_iter().flatten())
+            .chain(self.toast_surfaces.iter_mut().map(|t| &mut t.1))
+        {
             soon(s.tick(now));
         }
         self.leaving.retain_mut(|(s, c)| {

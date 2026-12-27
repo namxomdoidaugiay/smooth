@@ -12,7 +12,7 @@ use smooth_core::i18n::{plural, span, tr, weekday_short};
 use smooth_core::{rect, Rect};
 
 pub const H: f32 = 40.0;
-pub const PILL_H: f32 = 46.0;
+pub const PILL_H: f32 = H;
 pub const SLOT: f32 = 42.0;
 /// The sprite of the mark, among those of the apps.
 const START: &str = "start:";
@@ -72,13 +72,13 @@ pub fn draw(ui: &mut Ui, i: Island) {
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
         let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
-        s.alt = Act::Open(What::Menu(Menu::Bar));
+        s.alt = Act::Open(What::Menu(if i == Island::Wallpaper { Menu::Wallpaper } else { Menu::Bar }));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Settings => Some(s.label.clone()),
             _ => None,
         };
     }
@@ -140,6 +140,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::ScreenTime => w("Screen time"),
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
+        Island::Settings => Some((tr("Settings").into(), Act::Open(What::Settings(st.minimized_settings.unwrap_or(Page::General))))),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -268,6 +269,7 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         Island::Apps => return apps(f, st, ctx),
         Island::Tray => return tray(f, st, ctx),
         Island::ShowDesktop => return f.add(H, |ui, r| ui.p.icon(g::SCREEN, r, 18.0, c.text)),
+        Island::Settings => return f.add(H, |ui, r| ui.p.icon(g::SETTINGS, r, 18.0, c.text)),
         Island::Status => {
             f.gap(6.0);
             let chunk = |f: &mut Flow, label: &str, detail: String, act: Act, draw: &mut dyn FnMut(&mut Flow)| {
@@ -430,7 +432,8 @@ fn island(f: &mut Flow, st: &State, ctx: Ctx, i: Island) {
         }
         Island::Wallpaper => {
             f.x = 5.0;
-            f.add(74.0, |ui, r| {
+            let w = if st.cfg.bar.wallpaper_small { 32.0 } else { 74.0 };
+            f.add(w, |ui, r| {
                 let r = r.inset(0.0, 5.0);
                 match &st.wallpaper {
                     Some(b) => ui.p.image(b, r, r.h / 2.0, 1.0),
@@ -511,6 +514,13 @@ fn apps(f: &mut Flow, st: &State, ctx: Ctx) {
             let alert = tasks[n..].iter().any(|t| st.alert(t));
             ui.p.icon(g::MORE, r, 16.0, if alert { c.warn } else { c.dim });
             ui.spot(r.center(36.0, 32.0), tr("More apps"), 11.0, Act::Toggle(What::Widget(Island::Apps)));
+        });
+    }
+    if let Some(page) = st.minimized_settings {
+        f.add(SLOT, |ui, r| {
+            ui.p.icon(g::SETTINGS, rect(r.cx() - 9.0, r.cy() - 10.0, 18.0, 18.0), 17.0, c.text);
+            ui.out.sprites.push(Sprite { key: "dot:settings".into(), r: rect(r.cx() - 4.5, r.bottom() - 6.0, 9.0, 3.4), draw: Drawn::Dot(c.accent), magnify: false });
+            ui.spot(r.center(38.0, 34.0), tr("Settings"), 11.0, Act::Open(What::Settings(page)));
         });
     }
     f.gap(5.0);

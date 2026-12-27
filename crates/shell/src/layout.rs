@@ -20,7 +20,7 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     let mid = order.iter().position(|i| *i == Island::Pill).unwrap_or(0);
     let mut items: Vec<_> = order.iter().map(|i| Item { kind: *i, w: if *i == Island::Apps { 0.0 } else { bar::size(st, sh, *ctx, *i).0 } }).collect();
     // Keep the user's position in the order even when all favourite apps are closed.
-    items.retain(|i| i.kind != Island::Tray || i.w > 0.0);
+    items.retain(|i| (i.kind != Island::Tray || i.w > 0.0) && (i.kind != Island::Pill || st.cfg.bar.show_pill || grown.is_some_and(|g| g.0 == Island::Pill)));
     // The apps take what the others leave.
     let n = st.tasks_on(ctx.monitor).len();
     loop {
@@ -38,17 +38,27 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
     for i in items.iter_mut().filter(|i| i.kind == Island::Apps) {
         i.w = bar::size(st, sh, *ctx, Island::Apps).0;
     }
-    // At the end of the row, the button for the desktop goes to the corner, where Windows has its own. The rest stays in the middle.
-    let corner = items.pop_if(|i| i.kind == Island::ShowDesktop).map(|i| Placed { kind: i.kind, x: (ctx.w - MARGIN - i.w).floor(), w: i.w });
+    // At the end of the row, corner-capable buttons (ShowDesktop, Settings) go to the right corner.
+    let mut corner_items = vec![];
+    while let Some(last) = items.pop_if(|i| i.kind.can_corner()) {
+        corner_items.push(last);
+    }
+    corner_items.reverse();
+    let mut corner = Vec::with_capacity(corner_items.len());
+    let mut rx = ctx.w - MARGIN;
+    for item in corner_items.iter().rev() {
+        rx -= item.w;
+        corner.push(Placed { kind: item.kind, x: rx.floor(), w: item.w });
+        rx -= GAP;
+    }
+    corner.reverse();
     let mut placed = row(&items, ctx.w, GAP);
-    let corner = corner.filter(|c| {
-        let room = placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x);
-        if !room {
-            items.push(Item { kind: c.kind, w: c.w });
-            placed = row(&items, ctx.w, GAP);
-        }
-        room
-    });
+    let has_corner_room = !corner.is_empty() && placed.last().is_none_or(|p| p.x + p.w + GAP <= corner[0].x);
+    if !has_corner_room && !corner_items.is_empty() {
+        items.extend(corner_items);
+        placed = row(&items, ctx.w, GAP);
+        corner.clear();
+    }
     if let Some((i, s)) = grown {
         // A panel stays over its island, and one from the side opens away from the pill.
         let at = order.iter().position(|o| *o == i).unwrap_or(mid);
@@ -59,8 +69,10 @@ pub fn islands(st: &State, sh: &Shared, ctx: &mut Ctx, grown: Option<(Island, (f
         };
         placed = grow(&placed, i, s.0, hold, ctx.w, GAP, MARGIN);
     }
-    // Like everything next to a panel, it leaves when there is no room for both.
-    placed.extend(corner.filter(|c| placed.last().is_none_or(|p| p.x + p.w + GAP <= c.x)));
+    // Like everything next to a panel, they leave when there is no room for both.
+    if !corner.is_empty() && placed.last().is_none_or(|p| p.x + p.w + GAP <= corner[0].x) {
+        placed.extend(corner);
+    }
     let bottom = st.cfg.bar.edge == Edge::Bottom;
     let line = if bottom { ctx.h - MARGIN - bar::PILL_H / 2.0 } else { MARGIN + bar::PILL_H / 2.0 };
     let place = |p: Placed<Island>| {
@@ -227,8 +239,8 @@ mod tests {
     fn a_full_bar_gives_up_widgets_before_apps() {
         let sh = shared();
         let mut st = screen(0.0, 0.0).1;
-        // One that may stand apart from the row has a test of its own.
-        st.cfg.bar.order = Island::ALL.iter().copied().filter(|i| *i != Island::ShowDesktop).collect();
+        // Ones that may stand apart from the row have a test of their own.
+        st.cfg.bar.order = Island::ALL.iter().copied().filter(|i| !i.can_corner()).collect();
         for w in [1920.0, 1366.0, 1080.0, 800.0] {
             let mut ctx = screen(w, 900.0).0;
             let v = islands(&st, &sh, &mut ctx, None);

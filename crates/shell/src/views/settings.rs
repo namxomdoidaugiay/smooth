@@ -14,8 +14,34 @@ use std::rc::Rc;
 pub const W: f32 = 880.0;
 pub const H: f32 = 620.0;
 const NAV: f32 = 216.0;
+pub const BODY_X: f32 = NAV + 26.0;
+pub const BODY_W: f32 = W - NAV - 52.0;
 const ROW_PAD: f32 = 16.0;
 const ROW_RADIUS: f32 = 14.0;
+
+pub fn visible_order(cfg: &Config) -> Vec<Island> {
+    cfg.bar.order.iter().copied().filter(|&i| i != Island::Pill || cfg.bar.show_pill).collect()
+}
+
+pub fn preview_layout(order: &[Island], mut measure: impl FnMut(&str) -> f32, bar_x: f32, bar_w: f32) -> (f32, f32, Vec<(Island, f32, f32)>) {
+    let inner_x = bar_x + 18.0;
+    let inner_w = (bar_w - 36.0).max(40.0);
+    let gap = 6.0;
+    let count = order.len();
+    let avail = (inner_w - gap * (count.saturating_sub(1) as f32)).max(40.0);
+    let widths: Vec<f32> = order.iter().map(|&i| (measure(island_name(i)) + 22.0).max(52.0)).collect();
+    let total_w: f32 = widths.iter().sum();
+    let scale = if total_w > avail { avail / total_w } else { 1.0 };
+    let used_w: f32 = widths.iter().map(|w| w * scale).sum::<f32>() + gap * (count.saturating_sub(1) as f32);
+    let mut x = inner_x + ((inner_w - used_w) * 0.5).max(0.0);
+    let mut items = Vec::with_capacity(count);
+    for (&i, &raw_w) in order.iter().zip(&widths) {
+        let w = raw_w * scale;
+        items.push((i, x, w));
+        x += w + gap;
+    }
+    (inner_x, inner_x + inner_w, items)
+}
 
 fn page(p: Page) -> (char, &'static str) {
     match p {
@@ -63,6 +89,8 @@ pub fn draw(ui: &mut Ui, p: Page) {
     let mut a = a.inset(26.0, 16.0);
     let mut head = a.cut_top(42.0);
     ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::CLOSE, tr("Close"), Act::Close);
+    head.cut_right(4.0);
+    ui.icon_button(head.cut_right(34.0).center(32.0, 32.0), g::MINIMIZE, tr("Minimize"), Act::Minimize);
     ui.text(page(p).1, head, 20.0, 600, c.text);
     a.cut_top(8.0);
     // Measure the page by laying it out without painting.
@@ -192,6 +220,7 @@ pub fn island_name(i: Island) -> &'static str {
         Island::ScreenTime => tr("Screen time"),
         Island::Wallpaper => tr("Wallpaper"),
         Island::ShowDesktop => tr("Show desktop"),
+        Island::Settings => tr("Settings"),
     }
 }
 
@@ -261,7 +290,36 @@ fn rows(l: &mut List, p: Page) {
             }
             l.section(tr("Islands"));
             l.note(tr("Drag islands along the bar to arrange them."));
+            let preview_r = l.a.cut_top(62.0).inset(0.0, 3.0);
+            let shown_order = visible_order(cfg);
+            if !l.dry && !shown_order.is_empty() {
+                let c = l.ui.c;
+                l.ui.p.fill(preview_r, ROW_RADIUS, c.card);
+                let bar_r = preview_r.inset(12.0, 10.0);
+                l.ui.p.fill(bar_r, bar_r.h / 2.0, c.track);
+                let inner = bar_r.inset(6.0, 4.0);
+                let (min_x, max_x, items) = preview_layout(&shown_order, |s| l.ui.p.measure(s, 12.0, 600), preview_r.x, preview_r.w);
+                let mut dragged = None;
+                for (i, target_x, w) in items {
+                    let idx = Island::ALL.iter().position(|x| *x == i).unwrap_or(0);
+                    l.ui.spot(rect(target_x, inner.y, w, inner.h), island_name(i), inner.h / 2.0, Act::SelectIsland(i)).drag = Some(format!("island:{idx}"));
+                    if let Some((drag_i, drag_lx)) = st.order_drag {
+                        if drag_i == i {
+                            l.ui.p.fill(rect(target_x, inner.y, w, inner.h), inner.h / 2.0, c.accent.alpha(0.14));
+                            let dx = (drag_lx - w * 0.5).clamp(min_x, (max_x - w).max(min_x));
+                            dragged = Some((i, dx, w));
+                            continue;
+                        }
+                    }
+                    let draw_x = if st.order_x[idx] >= 0.0 { st.order_x[idx] } else { target_x };
+                    draw_chip(l.ui, rect(draw_x, inner.y, w, inner.h), i, st.selected_island == Some(i));
+                }
+                if let Some((i, dx, w)) = dragged {
+                    draw_chip(l.ui, rect(dx, inner.y, w, inner.h), i, true);
+                }
+            }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.toggle(island_name(Island::Pill), "", cfg.bar.show_pill, |c| c.bar.show_pill ^= true);
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
                 l.switch(island_name(i), "", on, Act::Set(Rc::new(move |c| if on { c.bar.order.retain(|x| *x != i) } else { c.bar.order.push(i) })));
@@ -315,6 +373,8 @@ fn rows(l: &mut List, p: Page) {
             l.section(tr("Notifications"));
             l.toggle(tr("Do not disturb"), tr("New ones wait quietly in the home panel"), cfg.alerts.do_not_disturb, |c| c.alerts.do_not_disturb ^= true);
             l.toggle(tr("Show in the pill"), "", cfg.alerts.in_pill, |c| c.alerts.in_pill ^= true);
+            l.toggle(tr("Show in corner"), tr("Bottom right, above the bar"), cfg.alerts.corner_toasts, |c| c.alerts.corner_toasts ^= true);
+            l.pick(tr("Maximum"), "", picks!(cfg.alerts.max_toasts, alerts.max_toasts; "1" => 1, "3" => 3, "5" => 5, "8" => 8));
             l.pick(tr("For how long"), "", picks!(cfg.alerts.seconds, alerts.seconds; tr("4 s") => 4, tr("6 s") => 6, tr("10 s") => 10, tr("20 s") => 20));
             l.toggle(tr("Offer login codes"), tr("A code from a message is one click from the clipboard"), cfg.alerts.codes, |c| c.alerts.codes ^= true);
             l.toggle(tr("Screenshots"), tr("They wait in the pill for a moment, to be dragged where you need them"), cfg.alerts.shots, |c| c.alerts.shots ^= true);
@@ -526,4 +586,25 @@ fn accent(l: &mut List) {
 fn short_url(u: &str) -> String {
     let host = u.split("//").nth(1).unwrap_or(u).split('/').next().unwrap_or(u);
     format!("{host}/…")
+}
+
+fn draw_chip(ui: &mut Ui, chip: Rect, i: Island, selected: bool) {
+    let c = ui.c;
+    let is_pill = i == Island::Pill;
+    let bg = if selected {
+        c.accent
+    } else if is_pill {
+        c.accent.alpha(0.22)
+    } else {
+        c.card
+    };
+    let fg = if selected {
+        c.on_accent
+    } else if is_pill {
+        c.accent
+    } else {
+        c.text
+    };
+    ui.p.fill(chip, chip.h / 2.0, bg);
+    ui.center(island_name(i), chip.inset(6.0, 0.0), 12.0, 600, fg);
 }

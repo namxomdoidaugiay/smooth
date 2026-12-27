@@ -102,6 +102,15 @@ fn items(st: &State, monitor: isize, m: &Menu) -> Vec<Option<Item>> {
             ]);
             v
         }
+        Menu::Wallpaper => {
+            let small = st.cfg.bar.wallpaper_small;
+            let size_item = |label: &'static str, chosen: bool, target: bool| {
+                i(if chosen { g::CHECK } else { NONE }, label, Act::Set(std::rc::Rc::new(move |c: &mut smooth_core::config::Config| c.bar.wallpaper_small = target)))
+            };
+            let mut v = vec![size_item(tr("Large"), !small, false), size_item(tr("Small"), small, true), None];
+            v.extend(items(st, monitor, &Menu::Bar));
+            v
+        }
         Menu::Language => {
             let now = st.cfg.general.language.as_str();
             let line = |code: &str, label: &str| {

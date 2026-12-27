@@ -218,6 +218,8 @@ fn main(ui: &mut Ui, mut a: Rect) {
         let label = tr("Pin icons");
         let width = ui.p.measure(label, 13.0, 600) + 40.0;
         ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+        heading.cut_right(4.0);
+        ui.icon_button(heading.cut_right(28.0).center(28.0, 28.0), g::REFRESH, tr("Refresh"), Act::RefreshTray);
         ui.text(tr("In the background"), heading, 12.5, 600, c.dim);
         for row in icons.chunks(TRAY_COLS) {
             for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {

@@ -74,7 +74,7 @@ pub enum Event {
 }
 
 /// One request to add, change or remove an icon, as it travels between processes.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Request {
     what: u32,
     hwnd: isize,
@@ -187,6 +187,11 @@ fn apply(list: &mut Vec<Icon>, r: &Request, image: impl Fn(isize) -> Option<Pixe
                     if o.image.as_deref() != Some(&p) {
                         o.image = Some(p.into());
                     }
+                }
+            }
+            if o.image.is_none() && o.hwnd != 0 {
+                if let Some(p) = exe_icon(o.hwnd, &image) {
+                    o.image = Some(p.into());
                 }
             }
             if r.flags & NIF_STATE.0 != 0 && r.mask & NIS_HIDDEN.0 != 0 {
@@ -401,6 +406,25 @@ unsafe fn lend_tasks(h: HWND) -> isize {
 }
 
 const RAISE: usize = 1;
+const REBROADCAST: usize = 2;
+
+fn exe_icon(h: isize, image: &impl Fn(isize) -> Option<Pixels>) -> Option<Pixels> {
+    let pid = crate::wins::pid(hwnd(h));
+    if pid == 0 {
+        return None;
+    }
+    let path = crate::util::process_path(pid)?;
+    let mut small = HICON::default();
+    let count = unsafe { ExtractIconExW(&HSTRING::from(&path), 0, None, Some(&mut small), 1) };
+    if count == 0 || small.is_invalid() {
+        return None;
+    }
+    let out = image(small.0 as isize);
+    unsafe {
+        let _ = DestroyIcon(small);
+    }
+    out
+}
 
 unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     unsafe {
@@ -423,7 +447,13 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                 let mut events = vec![];
                 HOST.with_borrow_mut(|host| {
                     let Some(host) = host else { return };
-                    match apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)) {
+                    let res = apply(&mut host.icons, &r, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid)).or_else(|| {
+                        (r.what == MODIFY && r.hwnd != 0 && IsWindow(Some(hwnd(r.hwnd))).as_bool()).then(|| {
+                            let add = Request { what: ADD, ..r.clone() };
+                            apply(&mut host.icons, &add, |i| image::from_hicon(HICON(i as _)), |i| host.restart.remember(&i, window_pid))
+                        })?
+                    });
+                    match res {
                         Some(changed) => {
                             ok = LRESULT(1);
                             if changed {
@@ -440,6 +470,12 @@ unsafe extern "system" fn proc(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT
                     p(e);
                 }
                 ok
+            }
+            WM_TIMER if w.0 == REBROADCAST => {
+                let _ = KillTimer(Some(h), REBROADCAST);
+                let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+                LRESULT(0)
             }
             WM_TIMER => {
                 let bar = lend_tasks(h);
@@ -505,6 +541,7 @@ pub fn start(post: Post<Event>) {
         let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         WINDOW.store(id(h), Relaxed);
         SetTimer(Some(h), RAISE, 2000, None);
+        SetTimer(Some(h), REBROADCAST, 1800, None);
         let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
         let mut m = MSG::default();
         while GetMessageW(&mut m, None, 0, 0).as_bool() {
@@ -513,6 +550,16 @@ pub fn start(post: Post<Event>) {
         WINDOW.store(0, Relaxed);
         let _ = UnregisterClassW(w!("Shell_TrayWnd"), Some(hi.into()));
     });
+}
+pub fn refresh() {
+    let h = WINDOW.load(Relaxed);
+    if h != 0 {
+        unsafe {
+            let h = hwnd(h);
+            let _ = SetWindowPos(h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            let _ = SendNotifyMessageW(HWND_BROADCAST, RegisterWindowMessageW(w!("TaskbarCreated")), WPARAM(0), LPARAM(0));
+        }
+    }
 }
 pub fn stop() {
     let h = WINDOW.load(Relaxed);
