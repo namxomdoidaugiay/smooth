@@ -181,8 +181,19 @@ pub fn start(post: Post<Event>) -> Sender<Cmd> {
                     looks.again();
                     continue;
                 }
-                None => list.into_iter().filter_map(|n| ask(&n).ok()).collect(),
+                None => (&list).into_iter().filter_map(|n| ask(&n).ok()).collect(),
             };
+            // If SQLite missed newly arrived entries before WAL checkpoint, fall back to the listener.
+            if now.len() < ids.len() && late >= 2 {
+                let got: HashSet<u32> = now.iter().map(|n| n.id).collect();
+                for n in &list {
+                    if n.Id().is_ok_and(|id| !got.contains(&id)) {
+                        if let Ok(note) = ask(&n) {
+                            now.push(note);
+                        }
+                    }
+                }
+            }
             // One that is not written down yet is there the next time. If it never is, that is that.
             late = if now.len() < ids.len() && late < 5 { late + 1 } else { 0 };
             looked = if late == 0 {

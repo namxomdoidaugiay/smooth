@@ -71,14 +71,14 @@ pub fn draw(ui: &mut Ui, i: Island) {
     let sh = ui.p.shared();
     if let Some(whole) = whole(st, i) {
         let a = ui.p.area();
-        let s = ui.spot(a, &whole.0, a.h / 2.0, whole.1);
+        let s = ui.spot(a, &whole.0, super::radius(&What::Island(i), a.h), whole.1);
         s.alt = Act::Open(What::Menu(if i == Island::Wallpaper { Menu::Wallpaper } else { Menu::Bar }));
         s.detail = detail(st, i);
         s.take = st.shot.map(|s| s.id).filter(|_| i == Island::Pill && st.pill() == Pill::Shot);
         // Without words on it, it says them when pointed at.
         s.tip = match i {
             Island::Ai if st.cfg.ai.detail == Detail::Rings => Some(s.detail.clone()),
-            Island::ShowDesktop | Island::Settings => Some(s.label.clone()),
+            Island::ShowDesktop | Island::Settings | Island::Tray => Some(s.label.clone()),
             _ => None,
         };
     }
@@ -141,6 +141,7 @@ fn whole(st: &State, i: Island) -> Option<(String, Act)> {
         Island::Wallpaper => w("Wallpaper"),
         Island::ShowDesktop => Some((super::settings::island_name(i).into(), Act::ShowDesktop)),
         Island::Settings => Some((tr("Settings").into(), Act::Open(What::Settings(st.minimized_settings.unwrap_or(Page::General))))),
+        Island::Tray if st.cfg.bar.tray_compact => Some((tr("Apps in the background").into(), Act::Toggle(What::Quick(Quick::TrayApps)))),
         Island::Status | Island::Apps | Island::Tray => None,
     }
 }
@@ -242,6 +243,34 @@ fn pinned_tray(st: &State) -> impl Iterator<Item = usize> + '_ {
 
 fn tray(f: &mut Flow, st: &State, ctx: Ctx) {
     let pins: Vec<_> = pinned_tray(st).collect();
+    if st.cfg.bar.tray_compact {
+        let mut preview: Vec<usize> = pins.iter().copied().take(4).collect();
+        if preview.len() < 4 {
+            for (idx, t) in st.tray.iter().enumerate() {
+                if t.available() && !preview.contains(&idx) {
+                    preview.push(idx);
+                    if preview.len() == 4 {
+                        break;
+                    }
+                }
+            }
+        }
+        if preview.is_empty() {
+            return;
+        }
+        f.add(H, |ui, r| {
+            let box_r = r.center(26.0, 26.0);
+            let cell = 11.0;
+            let gap = 4.0;
+            for (pos, &idx) in preview.iter().enumerate() {
+                let col = (pos % 2) as f32;
+                let row = (pos / 2) as f32;
+                let cr = rect(box_r.x + col * (cell + gap), box_r.y + row * (cell + gap), cell, cell);
+                ui.picture(&IconRef::File(format!("tray:{idx}")), cr);
+            }
+        });
+        return;
+    }
     if pins.is_empty() {
         return;
     }

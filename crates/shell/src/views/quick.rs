@@ -59,10 +59,33 @@ pub fn size(st: &State, ctx: Ctx, q: Quick) -> (f32, f32) {
         }
         Quick::Wifi | Quick::Bluetooth => 440.0,
         Quick::Tray => (PAD * 2.0 + 48.0 + tray(st).len().max(1) as f32 * 46.0).min(500.0),
+        Quick::TrayApps => PAD * 2.0 + 36.0 + tray(st).len().max(1).div_ceil(TRAY_COLS) as f32 * 42.0,
         Quick::Sound => (PAD * 2.0 + 48.0 + 28.0 + st.sound.devices.len() as f32 * 44.0 + 44.0 + session_height(st)).min(620.0),
         Quick::Power => PAD * 2.0 + 48.0 + if st.battery.is_some() { 76.0 } else { 0.0 } + if st.mode.is_some() { 28.0 + 40.0 + 12.0 } else { 0.0 } + 28.0 + st.plans.len() as f32 * 42.0 + 44.0,
     };
     (W, h.min(ctx.h - 24.0))
+}
+
+fn tray_apps(ui: &mut Ui, mut a: Rect) {
+    let (st, c) = (ui.st, ui.c);
+    let mut heading = a.cut_top(32.0).inset(4.0, 0.0);
+    let label = tr("Pin icons");
+    let width = ui.p.measure(label, 13.0, 600) + 40.0;
+    ui.button(heading.cut_right(width), Some(g::PIN), label, Kind::Normal, Act::Open(What::Quick(Quick::Tray)));
+    heading.cut_right(4.0);
+    ui.icon_button(heading.cut_right(28.0).center(28.0, 28.0), g::REFRESH, tr("Refresh"), Act::RefreshTray);
+    ui.text(tr("Apps in the background"), heading, 13.0, 600, c.text);
+    a.cut_top(4.0);
+    let icons = tray(st);
+    if icons.is_empty() {
+        ui.center(tr("No tray icons"), a, 13.0, 400, c.dim);
+        return;
+    }
+    for row in icons.chunks(TRAY_COLS) {
+        for (i, r) in row.iter().zip(a.cut_top(42.0).columns(TRAY_COLS, 0.0)) {
+            tray_icon(ui, *i, r.center(38.0, 38.0));
+        }
+    }
 }
 
 pub fn draw(ui: &mut Ui, q: Quick) {
@@ -79,6 +102,7 @@ pub fn draw(ui: &mut Ui, q: Quick) {
                 ui.out.body = Some((a, n as f32 * 46.0));
             }
         }
+        Quick::TrayApps => tray_apps(ui, a),
         Quick::Wifi => wifi(ui, a),
         Quick::Bluetooth => bluetooth(ui, a),
         Quick::Sound => {

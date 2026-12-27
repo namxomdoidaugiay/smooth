@@ -10,7 +10,10 @@ use std::sync::{Mutex, OnceLock};
 use windows::core::*;
 use windows::Win32::Foundation::*;
 use windows::Win32::System::DataExchange::COPYDATASTRUCT;
+use windows::Win32::System::Diagnostics::Debug::ReadProcessMemory;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32};
+use windows::Win32::System::Memory::{VirtualAllocEx, VirtualFreeEx, MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE};
+use windows::Win32::System::Threading::{OpenProcess, PROCESS_VM_OPERATION, PROCESS_VM_READ};
 use windows::Win32::UI::Input::KeyboardAndMouse::GetDoubleClickTime;
 use windows::Win32::UI::Shell::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -585,27 +588,110 @@ pub enum Click {
     Middle,
 }
 
+/// Reads `(uCallbackMessage, uVersion)` for an icon from Explorer's `ToolbarWindow32`
+/// when Smooth recovered the icon from `NIM_MODIFY` without `NIF_MESSAGE` or `NIM_SETVERSION`.
+fn explorer_meta(target_hwnd: isize, target_uid: u32) -> Option<(u32, u32)> {
+    const TB_GETBUTTON: u32 = 0x0417;
+    const TB_BUTTONCOUNT: u32 = 0x0418;
+    unsafe extern "system" fn collect_toolbars(h: HWND, l: LPARAM) -> BOOL {
+        let mut cls = [0u16; 64];
+        let n = unsafe { GetClassNameW(h, &mut cls) } as usize;
+        if String::from_utf16_lossy(&cls[..n]) == "ToolbarWindow32" {
+            let list = unsafe { &mut *(l.0 as *mut Vec<HWND>) };
+            list.push(h);
+        }
+        BOOL(1)
+    }
+    unsafe {
+        let mut bars = Vec::new();
+        if let Ok(ov) = FindWindowW(w!("NotifyIconOverflowWindow"), None) {
+            let _ = EnumChildWindows(Some(ov), Some(collect_toolbars), LPARAM(&mut bars as *mut Vec<HWND> as isize));
+        }
+        let mut tray = FindWindowExW(None, None, w!("Shell_TrayWnd"), None).ok();
+        while let Some(t) = tray {
+            if let Ok(tn) = FindWindowExW(Some(t), None, w!("TrayNotifyWnd"), None) {
+                let _ = EnumChildWindows(Some(tn), Some(collect_toolbars), LPARAM(&mut bars as *mut Vec<HWND> as isize));
+            }
+            tray = FindWindowExW(None, Some(t), w!("Shell_TrayWnd"), None).ok();
+        }
+        for tb in bars {
+            let mut pid = 0;
+            GetWindowThreadProcessId(tb, Some(&mut pid));
+            if pid == 0 {
+                continue;
+            }
+            let Ok(hp) = OpenProcess(PROCESS_VM_OPERATION | PROCESS_VM_READ, false, pid) else { continue };
+            let mem = VirtualAllocEx(hp, None, 64, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+            let mut found = None;
+            if !mem.is_null() {
+                let cnt = (SendMessageW(tb, TB_BUTTONCOUNT, None, None).0 as usize).min(128);
+                let (mut btn, mut td) = ([0u8; 32], [0u8; 32]);
+                for idx in 0..cnt {
+                    if SendMessageW(tb, TB_GETBUTTON, Some(WPARAM(idx)), Some(LPARAM(mem as isize))).0 == 0 {
+                        continue;
+                    }
+                    if ReadProcessMemory(hp, mem, btn.as_mut_ptr().cast(), btn.len(), None).is_err() {
+                        continue;
+                    }
+                    let dw_data = isize::from_le_bytes(btn[16..24].try_into().unwrap());
+                    if dw_data == 0 || ReadProcessMemory(hp, dw_data as *const c_void, td.as_mut_ptr().cast(), td.len(), None).is_err() {
+                        continue;
+                    }
+                    let h = isize::from_le_bytes(td[0..8].try_into().unwrap());
+                    let uid = u32::from_le_bytes(td[8..12].try_into().unwrap());
+                    let cb = u32::from_le_bytes(td[12..16].try_into().unwrap());
+                    let ver = u32::from_le_bytes(td[20..24].try_into().unwrap());
+                    if h == target_hwnd && uid == target_uid && cb != 0 {
+                        found = Some((cb, ver));
+                        break;
+                    }
+                }
+                let _ = VirtualFreeEx(hp, mem, 0, MEM_RELEASE);
+            }
+            let _ = CloseHandle(hp);
+            if found.is_some() {
+                return found;
+            }
+        }
+        None
+    }
+}
+
 /// Tell the icon's owner it was clicked at a point on screen. `place`: where the icon itself is.
 pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
     unsafe {
-        if i.callback == 0 || !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
+        if !IsWindow(Some(hwnd(i.hwnd))).as_bool() {
+            return;
+        }
+        let (mut callback, mut version) = (i.callback, i.version);
+        if callback == 0 || version == 0 {
+            if let Some((cb, ver)) = explorer_meta(i.hwnd, i.uid) {
+                if callback == 0 {
+                    callback = cb;
+                }
+                if version == 0 {
+                    version = ver;
+                }
+            }
+        }
+        if callback == 0 {
             return;
         }
         *CLICKED.lock().unwrap() = Some(Clicked { hwnd: i.hwnd, uid: i.uid, guid: i.guid, place });
         let mut pid = 0;
         GetWindowThreadProcessId(hwnd(i.hwnd), Some(&mut pid));
         let _ = AllowSetForegroundWindow(pid);
-        let modern = i.version >= 4;
+        let modern = version >= 4;
         let send = |msg: u32| {
             let (w, l) = if modern { (((y as u16 as usize) << 16) | x as u16 as usize, ((i.uid << 16) | msg) as isize) } else { (i.uid as usize, msg as isize) };
-            let _ = SendNotifyMessageW(hwnd(i.hwnd), i.callback, WPARAM(w), LPARAM(l));
+            let _ = SendNotifyMessageW(hwnd(i.hwnd), callback, WPARAM(w), LPARAM(l));
         };
         send(WM_MOUSEMOVE);
         match c {
             Click::Left => {
                 send(WM_LBUTTONDOWN);
                 send(WM_LBUTTONUP);
-                if i.version >= 3 {
+                if version >= 3 {
                     send(NIN_SELECT);
                 }
             }
@@ -616,7 +702,7 @@ pub fn click(i: &Icon, c: Click, x: i32, y: i32, place: RECT) {
             Click::Right => {
                 send(WM_RBUTTONDOWN);
                 send(WM_RBUTTONUP);
-                if i.version >= 3 {
+                if version >= 3 {
                     send(WM_CONTEXTMENU);
                 }
             }

@@ -1863,6 +1863,25 @@ impl App {
     pub fn quiet(&self) -> bool {
         self.st.cfg.alerts.do_not_disturb || self.st.timer.as_ref().is_some_and(|t| t.focus && t.paused.is_none())
     }
+    fn pill_resting_visible(&self) -> bool {
+        self.visible && !self.game && self.st.cfg.bar.show_pill && self.screen(self.st.main).is_some_and(|s| s.side == Side::Here)
+    }
+    fn deliver_toast(&mut self, n: notify::Note, until: Instant) {
+        let use_pill = self.pill_resting_visible() && self.st.cfg.alerts.in_pill;
+        if !use_pill && self.st.cfg.alerts.corner_toasts {
+            let uid = self.st.next_toast_uid;
+            self.st.next_toast_uid += 1;
+            self.st.toasts.push(Toast { uid, note: n, until, to: To::Sender });
+            let cap = self.st.cfg.alerts.max_toasts.max(1) as usize;
+            while self.st.toasts.len() > cap {
+                self.st.toasts.remove(0);
+            }
+            self.dirty |= topic::VIEW | topic::NOTES;
+        } else if self.st.cfg.alerts.in_pill || !self.st.cfg.alerts.corner_toasts {
+            self.st.toast = Some(Toast { uid: 0, note: n, until, to: To::Sender });
+            self.dirty |= topic::NOTES;
+        }
+    }
     /// Let the pill say something.
     pub fn toast(&mut self, n: notify::Note) {
         // The same thing said twice: by a program and by the phone, or as a balloon that Windows
@@ -1887,42 +1906,20 @@ impl App {
                 return;
             }
         }
-        if self.st.cfg.alerts.corner_toasts && !self.quiet() {
-            let uid = self.st.next_toast_uid;
-            self.st.next_toast_uid += 1;
-            self.st.toasts.push(Toast { uid, note: n, until: Instant::now() + secs, to: To::Sender });
-            let cap = self.st.cfg.alerts.max_toasts.max(1) as usize;
-            while self.st.toasts.len() > cap {
-                self.st.toasts.remove(0);
-            }
-            self.dirty |= topic::VIEW | topic::NOTES;
-        } else if self.st.cfg.alerts.in_pill && !self.quiet() {
-            self.st.toast = Some(Toast { uid: 0, note: n, until: Instant::now() + secs, to: To::Sender });
-            self.dirty |= topic::NOTES;
+        if !self.quiet() {
+            self.deliver_toast(n, Instant::now() + secs);
         }
     }
     /// A message of our own.
     pub fn say(&mut self, title: &str, body: &str) {
         let n = notify::Note { id: 0, app: smooth_core::APP.into(), aumid: String::new(), title: title.into(), body: body.into(), at: util::now(), face: None, link: None };
         let until = Instant::now() + Duration::from_secs(self.st.cfg.alerts.seconds as u64);
-        if self.st.cfg.alerts.corner_toasts {
-            let uid = self.st.next_toast_uid;
-            self.st.next_toast_uid += 1;
-            self.st.toasts.push(Toast { uid, note: n, until, to: To::Sender });
-            let cap = self.st.cfg.alerts.max_toasts.max(1) as usize;
-            while self.st.toasts.len() > cap {
-                self.st.toasts.remove(0);
-            }
-            self.dirty |= topic::VIEW;
-        } else {
-            self.st.toast = Some(Toast { uid: 0, note: n, until, to: To::Sender });
-        }
+        self.deliver_toast(n, until);
         crate::uia::announce(self, &format!("{title} {body}"));
-        self.dirty |= topic::NOTES;
     }
     /// Whether the tray icons are shown in a panel, which has the keyboard. On the bar they leave it where it is.
     fn tray_in_panel(&self) -> bool {
-        self.panel() == Some(&What::Quick(Quick::Main))
+        matches!(self.panel(), Some(What::Quick(Quick::Main | Quick::Tray | Quick::TrayApps)))
     }
     /// A tray app can only take focus for its menu if the foreground app grants it. Until the menu is gone the bar stays
     /// below it.

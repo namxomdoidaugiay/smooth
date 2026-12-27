@@ -53,6 +53,7 @@ pub enum What {
 pub enum Quick {
     Main,
     Tray,
+    TrayApps,
     Wifi,
     Bluetooth,
     Sound,

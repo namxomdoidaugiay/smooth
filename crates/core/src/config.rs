@@ -131,7 +131,7 @@ impl Island {
     }
     /// Islands that may dock at the right corner of the bar when placed at the end.
     pub fn can_corner(self) -> bool {
-        matches!(self, Island::ShowDesktop | Island::Settings | Island::Wallpaper)
+        matches!(self, Island::ShowDesktop | Island::Settings | Island::Wallpaper | Island::Tray)
     }
 }
 
@@ -214,6 +214,7 @@ pub struct Bar {
     pub start_pins: Option<Vec<String>>,
     /// Persistent notification icon identities, in the order they were pinned.
     pub tray_pins: Vec<String>,
+    pub tray_compact: bool,
 }
 
 impl Bar {
@@ -368,6 +369,7 @@ impl Default for Bar {
             icons: BTreeMap::new(),
             start_pins: None,
             tray_pins: vec![],
+            tray_compact: false,
         }
     }
 }

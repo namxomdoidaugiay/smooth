@@ -503,6 +503,7 @@ impl Overlay {
             } else {
                 let s = Surface::new(&cx, &self.style, (tw, th), &What::Toast(t.uid), r, (1.0, 0.5))?;
                 let c = Carrier::new(&self.gfx, &s.glass)?;
+                s.glass.show()?;
                 self.panels.Children()?.InsertAtTop(&c.visual)?;
                 let _ = c.enter(Away { x: 48.0 * self.scale, y: 0.0, scale: 0.96 }, motion.emerge(1.0), Duration::ZERO, motion.popover());
                 self.toast_surfaces.push((t.uid, s, c));
@@ -528,6 +529,12 @@ impl Overlay {
         } else if let Some(s) = self.toast_clear.take() {
             s.glass.pop_out(motion.popover().mul_f32(0.8))?;
             self.leaving.push((s, None));
+        }
+        if !self.toast_surfaces.is_empty() {
+            self.wake();
+        } else if self.side == Side::Gone && self.hide_at.is_none() {
+            let wait = if self.leaving.is_empty() { Duration::ZERO } else { motion.popover() + Duration::from_millis(60) };
+            self.hide_at = Some(Instant::now() + wait);
         }
         Ok(())
     }
@@ -869,7 +876,7 @@ impl Overlay {
             self.alone = alone;
         }
         let time = self.carry(st, motion, from, |i| Some(side.shows(i)).filter(|on| *on != was.shows(i)));
-        if side == Side::Gone {
+        if side == Side::Gone && self.toast_surfaces.is_empty() {
             // Gone from the screen altogether, so the system can hand it to the video or the game.
             self.hide_at = Some(Instant::now() + time + Duration::from_millis(60));
             if !self.kept_off {
@@ -1034,7 +1041,7 @@ impl Overlay {
         next
     }
     pub fn raise(&self) {
-        if self.side != Side::Gone {
+        if self.side != Side::Gone || !self.toast_surfaces.is_empty() {
             win::raise(self.show);
             win::raise(self.input);
         } else if !self.kept_off {

@@ -319,6 +319,23 @@ fn rows(l: &mut List, p: Page) {
                 }
             }
             l.button(tr("Tray icons"), "", tr("Choose"), Act::Open(What::Quick(Quick::Tray)));
+            l.pick(
+                tr("Size"),
+                "",
+                &[(tr("Large"), false), (tr("Small"), true)].map(|(name, small)| {
+                    (
+                        name,
+                        cfg.bar.tray_compact == small,
+                        Rc::new(move |c: &mut Config| {
+                            c.bar.tray_compact = small;
+                            if small && !c.bar.order.contains(&Island::Tray) {
+                                let at = c.bar.order.iter().position(|x| *x == Island::Status).unwrap_or(c.bar.order.len());
+                                c.bar.order.insert(at, Island::Tray);
+                            }
+                        }) as Rc<dyn Fn(&mut Config)>,
+                    )
+                }),
+            );
             l.toggle(island_name(Island::Pill), "", cfg.bar.show_pill, |c| c.bar.show_pill ^= true);
             for i in Island::ALL.iter().copied().filter(|i| !i.fixed() && *i != Island::Tray) {
                 let on = cfg.bar.order.contains(&i);
